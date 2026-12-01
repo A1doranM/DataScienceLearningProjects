@@ -384,7 +384,7 @@ def run_rmsnorm(
         Float[Tensor,"... d_model"]: Tensor of with the same shape as `in_features` with the output of running
         RMSNorm of the `in_features`.
     """
-    rmsnorm = ________  # ⑥ uses: RMSNorm, d_model, eps   (STEP IN PROGRESS)
+    rmsnorm = RMSNorm(d_model, eps)  # build: gains start at 1, eps kept for forward
     rmsnorm.load_state_dict({"weight": weights})  # load: the test's gains replace the ones, by name
     return rmsnorm(in_features)  # calling a module runs its forward
 

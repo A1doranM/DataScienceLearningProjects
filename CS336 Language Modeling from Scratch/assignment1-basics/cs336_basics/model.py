@@ -57,7 +57,7 @@ class Embedding(nn.Module):
         return self.weight[token_ids]  # pick row ID for every ID: (4,) -> (4, 512), (4, 12) -> (4, 12, 64)
 
 
-# STEP IN PROGRESS (§3 RMSNorm): blanks ① to ⑤ below, ⑥ in tests/adapters.py (run_rmsnorm).
+# STEP IN PROGRESS (§3 RMSNorm): blanks ④ and ⑤ below.
 class RMSNorm(nn.Module):
     """Rescale every vector to RMS 1, then multiply by learned gains (handout section 3.4.1, problem `rmsnorm`).
 
@@ -74,15 +74,15 @@ class RMSNorm(nn.Module):
     ):
         super().__init__()
         self.eps = eps  # kept for forward: it stops a division by 0 when a vector is all zeros
-        weight = ________  # ① uses: d_model, device, dtype
+        weight = torch.ones(d_model, device=device, dtype=dtype)  # the handout: every gain starts at 1
         self.weight = nn.Parameter(weight)  # the gains, registered under the name "weight"
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """x of shape (..., d_model) -> the same shape: each vector divided by its own RMS, times the gains."""
         in_dtype = x.dtype  # given by the handout: remember the input's type
         x = x.to(torch.float32)  # given by the handout: the squares of float16 numbers can overflow
-        squares = ________  # ② uses: x
-        mean_squares = ________  # ③ uses: squares
+        squares = x**2  # every number squared: shape (..., d_model)
+        mean_squares = squares.mean(dim=-1, keepdim=True)  # one mean per vector: shape (..., 1)
         rms = ________  # ④ uses: mean_squares, self.eps
         result = ________  # ⑤ uses: x, rms, self.weight
         return result.to(in_dtype)  # given by the handout: back to the input's type
