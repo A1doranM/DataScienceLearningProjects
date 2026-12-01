@@ -10,7 +10,7 @@ from jaxtyping import Bool, Float, Int
 from torch import Tensor
 
 from cs336_basics.bpe import train_bpe
-from cs336_basics.model import Embedding, Linear
+from cs336_basics.model import Embedding, Linear, RMSNorm
 from cs336_basics.tokenizer import Tokenizer
 
 
@@ -384,7 +384,9 @@ def run_rmsnorm(
         Float[Tensor,"... d_model"]: Tensor of with the same shape as `in_features` with the output of running
         RMSNorm of the `in_features`.
     """
-    raise NotImplementedError
+    rmsnorm = ________  # ⑥ uses: RMSNorm, d_model, eps   (STEP IN PROGRESS)
+    rmsnorm.load_state_dict({"weight": weights})  # load: the test's gains replace the ones, by name
+    return rmsnorm(in_features)  # calling a module runs its forward
 
 
 def run_silu(in_features: Float[Tensor, " ..."]) -> Float[Tensor, " ..."]:

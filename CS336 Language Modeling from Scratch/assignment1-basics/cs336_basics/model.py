@@ -55,3 +55,34 @@ class Embedding(nn.Module):
     def forward(self, token_ids: torch.Tensor) -> torch.Tensor:
         """token_ids of shape (...) -> vectors of shape (..., embedding_dim)."""
         return self.weight[token_ids]  # pick row ID for every ID: (4,) -> (4, 512), (4, 12) -> (4, 12, 64)
+
+
+# STEP IN PROGRESS (§3 RMSNorm): blanks ① to ⑤ below, ⑥ in tests/adapters.py (run_rmsnorm).
+class RMSNorm(nn.Module):
+    """Rescale every vector to RMS 1, then multiply by learned gains (handout section 3.4.1, problem `rmsnorm`).
+
+    RMS(a) = sqrt(mean of a_i² + eps), and output_i = a_i / RMS(a) * g_i.
+    The gains g live in self.weight, one per position, and start at 1.
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        eps: float = 1e-5,
+        device: torch.device | None = None,
+        dtype: torch.dtype | None = None,
+    ):
+        super().__init__()
+        self.eps = eps  # kept for forward: it stops a division by 0 when a vector is all zeros
+        weight = ________  # ① uses: d_model, device, dtype
+        self.weight = nn.Parameter(weight)  # the gains, registered under the name "weight"
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """x of shape (..., d_model) -> the same shape: each vector divided by its own RMS, times the gains."""
+        in_dtype = x.dtype  # given by the handout: remember the input's type
+        x = x.to(torch.float32)  # given by the handout: the squares of float16 numbers can overflow
+        squares = ________  # ② uses: x
+        mean_squares = ________  # ③ uses: squares
+        rms = ________  # ④ uses: mean_squares, self.eps
+        result = ________  # ⑤ uses: x, rms, self.weight
+        return result.to(in_dtype)  # given by the handout: back to the input's type
