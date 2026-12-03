@@ -57,7 +57,6 @@ class Embedding(nn.Module):
         return self.weight[token_ids]  # pick row ID for every ID: (4,) -> (4, 512), (4, 12) -> (4, 12, 64)
 
 
-# STEP IN PROGRESS (§3 RMSNorm): blanks ④ and ⑤ below.
 class RMSNorm(nn.Module):
     """Rescale every vector to RMS 1, then multiply by learned gains (handout section 3.4.1, problem `rmsnorm`).
 
@@ -83,6 +82,111 @@ class RMSNorm(nn.Module):
         x = x.to(torch.float32)  # given by the handout: the squares of float16 numbers can overflow
         squares = x**2  # every number squared: shape (..., d_model)
         mean_squares = squares.mean(dim=-1, keepdim=True)  # one mean per vector: shape (..., 1)
-        rms = ________  # ④ uses: mean_squares, self.eps
-        result = ________  # ⑤ uses: x, rms, self.weight
+        rms = torch.sqrt(mean_squares + self.eps)  # the Root, with eps so a zero vector never divides by 0
+        result = x / rms * self.weight  # each vector to RMS 1, then each position times its gain
         return result.to(in_dtype)  # given by the handout: back to the input's type
+
+
+def silu(x: torch.Tensor) -> torch.Tensor:
+    """SiLU(x) = x · sigmoid(x), applied to every number on its own (handout section 3.4.2, equation 5)."""
+    return x * torch.sigmoid(x)  # each number times its own 0-to-1 confidence
+
+
+class SwiGLU(nn.Module):
+    """The feed-forward network of every block: W2(SiLU(W1 x) ⊙ W3 x).
+
+    Handout section 3.4.2, problem `positionwise_feedforward`. W1 and W3 widen each vector from d_model to d_ff
+    numbers, the gate keeps or silences each one, and W2 brings the vector back to d_model.
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        d_ff: int,
+        device: torch.device | None = None,
+        dtype: torch.dtype | None = None,
+    ):
+        super().__init__()
+        self.w1 = Linear(d_model, d_ff, device=device, dtype=dtype)  # d_model -> d_ff; goes through SiLU
+        self.w2 = Linear(d_ff, d_model, device=device, dtype=dtype)  # d_ff -> d_model: brings the vector back
+        self.w3 = Linear(d_model, d_ff, device=device, dtype=dtype)  # d_model -> d_ff; gets multiplied by the gate
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """x of shape (..., d_model) -> the same shape."""
+        w1_out = self.w1(x)  # shape (..., d_ff)
+        gate = silu(w1_out)  # the dimmers: strong yes passes, no is nearly shut
+        w3_out = self.w3(x)  # shape (..., d_ff)
+        hidden = gate * w3_out  # number by number: each fact's value, let through by its gate
+        return self.w2(hidden)  # run the w2 module: shape (..., d_ff) -> (..., d_model)
+
+
+class RotaryPositionalEmbedding(nn.Module):
+    """Turn each pair of numbers in a query or key by an angle that grows with the token's position.
+
+    Handout section 3.4.3, problem `rope`. Pair k holds numbers 2k and 2k+1 and turns at its own speed,
+    1 / theta ** (2k / d_k) radians per position: pair 0 the fastest, the last pair the slowest. The angles are
+    fixed, not learned, so cos and sin are computed once here and kept as buffers.
+    """
+
+    cos: torch.Tensor  # made by register_buffer in __init__; this line tells the type checker it is a Tensor
+    sin: torch.Tensor
+
+    def __init__(
+        self,
+        theta: float,
+        d_k: int,
+        max_seq_len: int,
+        device: torch.device | None = None,
+    ):
+        super().__init__()
+        pair_starts = torch.arange(0, d_k, 2, device=device)  # 0, 2, 4, ..., d_k - 2: the handout's 2k - 2
+        exponents = pair_starts / d_k  # 0 for the first pair, just under 1 for the last
+        speeds = 1 / (theta**exponents)  # radians per position, one per pair: 1.0 for pair 0, then slower and slower
+        positions = torch.arange(max_seq_len, device=device)  # 0, 1, ..., max_seq_len - 1
+        angles = torch.outer(positions, speeds)  # every position times every speed: (max_seq_len, d_k / 2)
+        self.register_buffer("cos", torch.cos(angles), persistent=False)  # moves with .to(device), never trained
+        self.register_buffer("sin", torch.sin(angles), persistent=False)  # persistent=False: not in state_dict
+
+    def forward(self, x: torch.Tensor, token_positions: torch.Tensor) -> torch.Tensor:
+        """x of shape (..., seq_len, d_k), token_positions of shape (..., seq_len) -> the same shape as x."""
+        cos = self.cos[token_positions]  # the cos table's rows for these positions: (..., seq_len, d_k / 2)
+        sin = self.sin[token_positions]  # the same rows of the sin table
+        x_even = x[..., 0::2]  # the 1st number of every pair: numbers 0, 2, 4, ...
+        x_odd = x[..., 1::2]  # the 2nd number of every pair: numbers 1, 3, 5, ...
+        rot_even = x_even * cos - x_odd * sin  # a' = a*cos - b*sin for every pair at once
+        rot_odd = x_even * sin + x_odd * cos  # b' = a*sin + b*cos for every pair at once
+        pairs = torch.stack((rot_even, rot_odd), dim=-1)  # (..., seq_len, d_k / 2, 2): each pair side by side
+        return pairs.flatten(-2)  # (..., seq_len, d_k): every pair back in its place
+
+
+def softmax(x: torch.Tensor, dim: int) -> torch.Tensor:
+    """Turn the scores along dimension `dim` into weights that are positive and add up to 1.
+
+    Handout section 3.4.4, problem `softmax`: softmax(v)_i = exp(v_i) / sum_j exp(v_j). The largest score is
+    subtracted first: the answer stays the same, and exp never sees a number big enough to overflow.
+    """
+    largest = x.amax(dim=dim, keepdim=True)  # m = max_j v_j along dim; size 1 kept, so it lines up with its row
+    shifted = x - largest  # s_j = v_j - m: the largest becomes 0, all others negative
+    exps = torch.exp(shifted)  # e_j = exp(s_j): each between 0 and 1, the largest gives exactly 1
+    total = exps.sum(dim=dim, keepdim=True)  # Z = sum_j e_j along dim, size 1 kept
+    return exps / total  # p_j = e_j / Z: each one's share of the total, so they add up to 1
+
+
+def scaled_dot_product_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    mask: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Give every query a weighted mix of the values: softmax(q @ k^T / sqrt(d_k)) @ v.
+
+    Handout section 3.4.4, problem `scaled_dot_product_attention`. Shapes: q (..., n, d_k), k (..., m, d_k),
+    v (..., m, d_v), mask (..., n, m) of bools, where True means "query i may look at key j". Returns (..., n, d_v).
+    """
+    d_k = q.shape[-1]  # the length of each query and key vector
+    scores = q @ k.transpose(-2, -1)  # S = Q K^T: S[i, j] = q_i . k_j, shape (..., n, m)
+    scaled = scores / math.sqrt(d_k)  # keeps the scores near size 1, so softmax does not turn one-hot
+    if mask is not None:
+        scaled = scaled.masked_fill(~mask, -math.inf)  # a forbidden key gets -inf, so exp gives weight 0
+    weights = softmax(scaled, dim=-1)  # W: softmax along the keys, so each query's row adds up to 1
+    return weights @ v  # out_i = sum_j W[i, j] * v_j, shape (..., n, d_v)
