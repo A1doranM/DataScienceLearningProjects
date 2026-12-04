@@ -13,6 +13,7 @@ from cs336_basics.bpe import train_bpe
 from cs336_basics.model import (
     Embedding,
     Linear,
+    MultiHeadSelfAttention,
     RMSNorm,
     RotaryPositionalEmbedding,
     SwiGLU,
@@ -155,7 +156,15 @@ def run_multihead_self_attention(
         Float[Tensor, " ... sequence_length d_model"]: Tensor with the output of running your optimized, batched multi-headed attention
         implementation with the given QKV projection weights and input features.
     """
-    raise NotImplementedError
+    mha = MultiHeadSelfAttention(d_model, num_heads)  # no theta, so no RoPE
+    weights = {
+        "q_proj.weight": q_proj_weight,
+        "k_proj.weight": k_proj_weight,
+        "v_proj.weight": v_proj_weight,
+        "output_proj.weight": o_proj_weight,  # the test's o_proj goes into the slot named output_proj
+    }
+    mha.load_state_dict(weights)
+    return mha(in_features)
 
 
 def run_multihead_self_attention_with_rope(
@@ -195,7 +204,15 @@ def run_multihead_self_attention_with_rope(
         Float[Tensor, " ... sequence_length d_model"]: Tensor with the output of running your optimized, batched multi-headed attention
         implementation with the given QKV projection weights and input features.
     """
-    raise NotImplementedError
+    mha = MultiHeadSelfAttention(d_model, num_heads, theta=theta, max_seq_len=max_seq_len)  # by name: no swap
+    weights = {
+        "q_proj.weight": q_proj_weight,
+        "k_proj.weight": k_proj_weight,
+        "v_proj.weight": v_proj_weight,
+        "output_proj.weight": o_proj_weight,
+    }
+    mha.load_state_dict(weights)
+    return mha(in_features, token_positions)
 
 
 def run_rope(

@@ -7,6 +7,7 @@ can train them.
 import math
 
 import torch
+from einops import rearrange
 from torch import nn
 
 
@@ -190,3 +191,50 @@ def scaled_dot_product_attention(
         scaled = scaled.masked_fill(~mask, -math.inf)  # a forbidden key gets -inf, so exp gives weight 0
     weights = softmax(scaled, dim=-1)  # W: softmax along the keys, so each query's row adds up to 1
     return weights @ v  # out_i = sum_j W[i, j] * v_j, shape (..., n, d_v)
+
+
+class MultiHeadSelfAttention(nn.Module):
+    """Causal multi-head self-attention: each token gathers information from itself and the tokens before it.
+
+    Handout section 3.4.5, problem `multihead_self_attention`: W_O Concat(head_1, ..., head_h), where
+    head_i = Attention(Q_i, K_i, V_i) runs on slice i (d_k = d_model / num_heads numbers) of W_Q x, W_K x, W_V x.
+    With theta and max_seq_len given, RoPE turns every head's queries and keys, never the values.
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        num_heads: int,
+        theta: float | None = None,
+        max_seq_len: int | None = None,
+        device: torch.device | None = None,
+        dtype: torch.dtype | None = None,
+    ):
+        super().__init__()
+        self.num_heads = num_heads
+        self.d_k = d_model // num_heads  # numbers per head: 512 // 16 = 32
+        self.q_proj = Linear(d_model, d_model, device=device, dtype=dtype)  # W_Q: every head's queries in one matmul
+        self.k_proj = Linear(d_model, d_model, device=device, dtype=dtype)  # W_K
+        self.v_proj = Linear(d_model, d_model, device=device, dtype=dtype)  # W_V
+        self.output_proj = Linear(d_model, d_model, device=device, dtype=dtype)  # W_O: mixes the joined heads
+        self.rope: RotaryPositionalEmbedding | None = None  # no RoPE unless theta and max_seq_len are given
+        if theta is not None and max_seq_len is not None:
+            self.rope = RotaryPositionalEmbedding(theta, self.d_k, max_seq_len, device=device)  # per head (d_k)
+
+    def forward(self, x: torch.Tensor, token_positions: torch.Tensor | None = None) -> torch.Tensor:
+        """x of shape (..., seq_len, d_model) -> the same shape; token_positions of shape (..., seq_len)."""
+        seq_len = x.shape[-2]
+        # split (..., seq, d_model) into (..., heads, seq, d_k): head h gets numbers h*d_k .. (h+1)*d_k - 1
+        q = rearrange(self.q_proj(x), "... seq (heads d_k) -> ... heads seq d_k", heads=self.num_heads)
+        k = rearrange(self.k_proj(x), "... seq (heads d_k) -> ... heads seq d_k", heads=self.num_heads)
+        v = rearrange(self.v_proj(x), "... seq (heads d_k) -> ... heads seq d_k", heads=self.num_heads)
+        if self.rope is not None:
+            if token_positions is None:
+                token_positions = torch.arange(seq_len, device=x.device)  # 0, 1, ..., seq_len - 1
+            positions = token_positions.unsqueeze(-2)  # (..., 1, seq): the same turn for every head
+            q = self.rope(q, positions)  # queries and keys are turned, values never
+            k = self.rope(k, positions)
+        mask = torch.tril(torch.ones(seq_len, seq_len, dtype=torch.bool, device=x.device))  # True where j <= i
+        out = scaled_dot_product_attention(q, k, v, mask)  # every head at once: (..., heads, seq, d_k)
+        out = rearrange(out, "... heads seq d_k -> ... seq (heads d_k)")  # Concat: (..., seq, heads*d_k)
+        return self.output_proj(out)  # W_O mixes the joined heads: (..., seq, d_model)
