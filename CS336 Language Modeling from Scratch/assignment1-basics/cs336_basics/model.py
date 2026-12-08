@@ -238,3 +238,38 @@ class MultiHeadSelfAttention(nn.Module):
         out = scaled_dot_product_attention(q, k, v, mask)  # every head at once: (..., heads, seq, d_k)
         out = rearrange(out, "... heads seq d_k -> ... seq (heads d_k)")  # Concat: (..., seq, heads*d_k)
         return self.output_proj(out)  # W_O mixes the joined heads: (..., seq, d_model)
+
+
+class TransformerBlock(nn.Module):
+    """One layer of the model: talk (attention), then think (SwiGLU), each result added onto the notes.
+
+    Handout section 3.5, problem `transformer_block` (the pre-norm block of Figure 2):
+    y = x + MultiHeadSelfAttention(RMSNorm(x)), then z = y + SwiGLU(RMSNorm(y)).
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        num_heads: int,
+        d_ff: int,
+        max_seq_len: int,
+        theta: float,
+        device: torch.device | None = None,
+        dtype: torch.dtype | None = None,
+    ):
+        super().__init__()
+        self.ln1 = RMSNorm(d_model, device=device, dtype=dtype)  # levels the notes before talking
+        self.attn = MultiHeadSelfAttention(  # talk: every word gathers from itself and the words before it
+            d_model, num_heads, theta=theta, max_seq_len=max_seq_len, device=device, dtype=dtype
+        )
+        self.ln2 = RMSNorm(d_model, device=device, dtype=dtype)  # levels the notes before thinking
+        self.ffn = SwiGLU(d_model, d_ff, device=device, dtype=dtype)  # think: each word on its own
+
+    def forward(self, x: torch.Tensor, token_positions: torch.Tensor | None = None) -> torch.Tensor:
+        """x of shape (..., seq_len, d_model) -> the same shape."""
+        normed1 = self.ln1(x)  # level the notes with the leveller built in __init__
+        attn_out = self.attn(normed1, token_positions)  # talk: what the earlier words tell each word
+        y = x + attn_out  # add what was heard to the ORIGINAL notes
+        normed2 = self.ln2(y)  # level again, now the notes that include what was heard
+        ffn_out = self.ffn(normed2)  # think: each word on its own
+        return y + ffn_out  # add what was thought
