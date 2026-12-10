@@ -7,7 +7,6 @@ from typing import overload
 import torch
 
 
-# STEP IN PROGRESS (§4 adamw): replace each ________ with your code, then this comment goes.
 class AdamW(torch.optim.Optimizer):
     """AdamW (handout Algorithm 1): a step of about lr for every number, plus weight decay kept apart from it.
 
@@ -53,11 +52,32 @@ class AdamW(torch.optim.Optimizer):
                     state["v"] = torch.zeros_like(p)
                 state["t"] += 1  # t starts at 1 (line 4)
                 t = state["t"]
-                lr_t = ________  # ① line 7: the adjusted step size.  uses: lr, math.sqrt, beta1, beta2, t
-                p -= ________  # ② line 8: pull every weight a little toward 0.  uses: lr, weight_decay, p
-                m = ________  # ③ line 9: running average of the gradients.  uses: beta1, state["m"], g
-                v = ________  # ④ line 10: running average of the squared gradients.  uses: beta2, state["v"], g
+                lr_t = lr * math.sqrt(1 - beta2**t) / (1 - beta1**t)  # α_t: makes up for m and v starting at 0
+                p -= lr * weight_decay * p  # uses lr, not lr_t: the decay is kept apart from the gradient step
+                m = beta1 * state["m"] + (1 - beta1) * g  # mostly the old average, a little of the new gradient
+                v = beta2 * state["v"] + (1 - beta2) * g**2  # the same for g²: how big this number's gradients are
                 state["m"] = m  # keep both averages for the next step
                 state["v"] = v
-                p -= ________  # ⑤ line 11: the step itself.  uses: lr_t, m, torch.sqrt, v, eps
+                p -= lr_t * m / (torch.sqrt(v) + eps)  # m / sqrt(v) is about ±1, so each number moves about lr_t
         return loss
+
+
+def get_lr_cosine_schedule(
+    it: int,
+    max_learning_rate: float,
+    min_learning_rate: float,
+    warmup_iters: int,
+    cosine_cycle_iters: int,
+) -> float:
+    """The learning rate for step `it`: climb from 0 to max, glide down a half cosine to min, then stay at min.
+
+    Handout section 4.4, problem `learning_rate_schedule` (the LLaMA schedule). The training loop calls it before
+    every optimizer step and writes the result into each param group's "lr".
+    """
+    if it < warmup_iters:  # warm-up
+        return max_learning_rate * it / warmup_iters  # it / warmup_iters goes 0 -> 1, so this goes 0 -> max
+    if it > cosine_cycle_iters:  # after the cosine part
+        return min_learning_rate  # stay at the minimum
+    progress = (it - warmup_iters) / (cosine_cycle_iters - warmup_iters)  # 0 at warm-up's end, 1 at the cosine's end
+    cosine = 0.5 * (1 + math.cos(math.pi * progress))  # cos goes 1 -> -1, so this goes 1 -> 0
+    return min_learning_rate + (max_learning_rate - min_learning_rate) * cosine  # max (cosine 1) -> min (cosine 0)
