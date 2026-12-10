@@ -18,10 +18,13 @@ from cs336_basics.model import (
     RotaryPositionalEmbedding,
     SwiGLU,
     TransformerBlock,
+    TransformerLM,
     scaled_dot_product_attention,
     silu,
     softmax,
 )
+from cs336_basics.nn_utils import cross_entropy
+from cs336_basics.optimizer import AdamW
 from cs336_basics.tokenizer import Tokenizer
 
 
@@ -393,7 +396,9 @@ def run_transformer_lm(
         Float[Tensor, "batch_size sequence_length vocab_size"]: Tensor with the predicted unnormalized
         next-word distribution for each token.
     """
-    raise NotImplementedError
+    model = TransformerLM(vocab_size, context_length, d_model, num_layers, num_heads, d_ff, rope_theta)
+    model.load_state_dict(weights)  # the keys already match: token_embeddings.weight, layers.0.attn.q_proj.weight, ...
+    return model(in_indices)
 
 
 def run_rmsnorm(
@@ -489,7 +494,7 @@ def run_cross_entropy(
     Returns:
         Float[Tensor, ""]: The average cross-entropy loss across examples.
     """
-    raise NotImplementedError
+    return cross_entropy(inputs, targets)  # one number: the mean loss over the batch
 
 
 def run_gradient_clipping(parameters: Iterable[torch.nn.Parameter], max_l2_norm: float) -> None:
@@ -508,7 +513,7 @@ def get_adamw_cls() -> Any:
     """
     Returns a torch.optim.Optimizer that implements AdamW.
     """
-    raise NotImplementedError
+    return AdamW  # the class itself, not an instance: the test builds it with the model's parameters
 
 
 def run_get_lr_cosine_schedule(

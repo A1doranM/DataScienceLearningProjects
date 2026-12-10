@@ -273,3 +273,41 @@ class TransformerBlock(nn.Module):
         normed2 = self.ln2(y)  # level again, now the notes that include what was heard
         ffn_out = self.ffn(normed2)  # think: each word on its own
         return y + ffn_out  # add what was thought
+
+
+class TransformerLM(nn.Module):
+    """The whole language model: word IDs in, one score per vocabulary word out, at every position.
+
+    Handout section 3.5, problem `transformer_lm` (Figure 1): token embeddings -> num_layers Transformer blocks
+    -> final RMSNorm -> LM head (a Linear to vocab_size). The output is logits: raw scores, no softmax.
+    """
+
+    def __init__(
+        self,
+        vocab_size: int,
+        context_length: int,
+        d_model: int,
+        num_layers: int,
+        num_heads: int,
+        d_ff: int,
+        rope_theta: float,
+        device: torch.device | None = None,
+        dtype: torch.dtype | None = None,
+    ):
+        super().__init__()
+        self.token_embeddings = Embedding(vocab_size, d_model, device=device, dtype=dtype)  # ID -> d_model numbers
+        blocks = [
+            TransformerBlock(d_model, num_heads, d_ff, context_length, rope_theta, device=device, dtype=dtype)
+            for _ in range(num_layers)
+        ]  # num_layers separate blocks, each with its own weights
+        self.layers = nn.ModuleList(blocks)  # registered: parameters(), state_dict() and .to() see every block
+        self.ln_final = RMSNorm(d_model, device=device, dtype=dtype)  # one last levelling after the blocks
+        self.lm_head = Linear(d_model, vocab_size, device=device, dtype=dtype)  # notes -> a score per word
+
+    def forward(self, token_ids: torch.Tensor) -> torch.Tensor:
+        """token_ids of shape (..., seq_len) -> logits of shape (..., seq_len, vocab_size)."""
+        x = self.token_embeddings(token_ids)  # (..., seq) -> (..., seq, d_model)
+        for block in self.layers:
+            x = block(x)  # one round of talk + think; the next block reads its output
+        x = self.ln_final(x)  # level the notes one last time
+        return self.lm_head(x)  # logits (..., seq, vocab_size): raw scores, no softmax
