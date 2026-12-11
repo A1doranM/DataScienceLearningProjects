@@ -22,7 +22,6 @@ def cross_entropy(logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
     return losses.mean()  # one number: the average over every position
 
 
-# STEP IN PROGRESS (§4 gradient_clipping): replace each ________ with your code, then this comment goes.
 def gradient_clipping(parameters: Iterable[torch.nn.Parameter], max_l2_norm: float, eps: float = 1e-6) -> None:
     """If all the gradients together are longer than max_l2_norm, shrink them all by the same factor, in place.
 
@@ -30,10 +29,10 @@ def gradient_clipping(parameters: Iterable[torch.nn.Parameter], max_l2_norm: flo
     model as one long vector: sqrt(sum of squares). Runs after loss.backward() and before optimizer.step().
     """
     grads = [p.grad for p in parameters if p.grad is not None]  # a frozen parameter has no gradient: skip it
-    squares = ________  # ① one number per gradient: the sum of its squared entries.  uses: grads, g**2, .sum()
-    total = ________  # ② all of them added up: one number for the whole model.  uses: torch.stack, squares, .sum()
-    norm = ________  # ③ the length: the square root of the total.  uses: torch.sqrt, total
-    if ________:  # ④ only when the gradients are too long.  uses: norm, max_l2_norm
-        scale = ________  # ⑤ the shrink factor.  uses: max_l2_norm, norm, eps
+    squares = [g.pow(2).sum() for g in grads]  # one number per gradient tensor
+    total = torch.stack(squares).sum()  # stack the single numbers into one tensor, then add them
+    norm = torch.sqrt(total)  # the L2 norm of every gradient number in the model at once
+    if norm > max_l2_norm:  # short enough: leave every gradient as it is
+        scale = max_l2_norm / (norm + eps)  # just under 1, so the new length is just under max_l2_norm
         for g in grads:
-            ________  # ⑥ shrink this gradient in place, so p.grad itself changes.  uses: g, scale
+            g *= scale  # in place: p.grad itself shrinks (g = g * scale would make a new tensor)
