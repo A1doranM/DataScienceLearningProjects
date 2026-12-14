@@ -1,10 +1,13 @@
-"""Training script (handout section 5.3, problem `training_together`): train the Transformer LM on a token-ID file.
+"""Training script (handout section 5.3, problem `training_together`): train the Transformer LM on token-ID files.
 
 Run from assignment1-basics/ inside WSL, for example:
-    uv run python -m cs336_basics.train --train_data ~/cs336/out/tinystories_train.bin --out_dir ~/cs336/runs/first
+    uv run python -m cs336_basics.train --train_data ~/cs336/out/tinystories_train.bin \
+        --valid_data ~/cs336/out/tinystories_valid.bin --out_dir ~/cs336/runs/first
+Continue a stopped run with the same command plus --resume.
 
 Every setting has a command-line flag (see parse_args); the defaults are the handout's TinyStories model.
-Each logged step is appended to <out_dir>/log.jsonl as one JSON object, for plotting later.
+Each logged step is appended to <out_dir>/log.jsonl as one JSON object, for plotting later; the latest
+checkpoint is <out_dir>/checkpoint.pt.
 """
 
 import argparse
@@ -15,6 +18,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from cs336_basics.checkpoint import load_checkpoint, save_checkpoint
 from cs336_basics.data import get_batch
 from cs336_basics.model import TransformerLM
 from cs336_basics.nn_utils import cross_entropy, gradient_clipping
@@ -26,7 +30,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Train the Transformer LM on uint16 token IDs.")
     # data and output
     p.add_argument("--train_data", type=Path, required=True, help="uint16 token-ID file, e.g. tinystories_train.bin")
-    p.add_argument("--out_dir", type=Path, required=True, help="folder for log.jsonl (and later checkpoints)")
+    p.add_argument("--valid_data", type=Path, required=True, help="held-out token IDs, e.g. tinystories_valid.bin")
+    p.add_argument("--out_dir", type=Path, required=True, help="folder for log.jsonl and checkpoint.pt")
     # the model (handout section 7.2 defaults for TinyStories)
     p.add_argument("--vocab_size", type=int, default=10_000)
     p.add_argument("--context_length", type=int, default=256)
@@ -48,6 +53,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--grad_clip", type=float, default=1.0, help="max total gradient length (L2 norm)")
     # bookkeeping
     p.add_argument("--log_every", type=int, default=10, help="print and log the train loss every N steps")
+    p.add_argument("--eval_every", type=int, default=250, help="measure the validation loss every N steps")
+    p.add_argument("--eval_batches", type=int, default=20, help="validation batches per measurement")
+    p.add_argument("--ckpt_every", type=int, default=1000, help="save <out_dir>/checkpoint.pt every N steps")
+    p.add_argument("--resume", action="store_true", help="continue from <out_dir>/checkpoint.pt")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="cuda")
     return p.parse_args(argv)
@@ -63,12 +72,23 @@ def open_tokens(path: Path, vocab_size: int) -> np.ndarray:
     return data
 
 
+def estimate_loss(model: TransformerLM, batches: list[tuple[torch.Tensor, torch.Tensor]]) -> float:
+    """The average loss over fixed validation batches: text the model never trains on, so an honest score."""
+    with torch.no_grad():  # evaluation never calls backward, so no graph is built (1.70 GB peak, not 4.92)
+        losses = [cross_entropy(model(x), y).item() for x, y in batches]  # plain floats
+    return sum(losses) / len(losses)
+
+
 def train(args: argparse.Namespace) -> None:
-    """Build everything from `args`, then repeat the training step `args.max_iters` times, logging as it goes."""
+    """Build everything from `args` (or resume it), then repeat the training step, logging, evaluating and saving."""
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    torch.manual_seed(args.seed)  # the same seed gives the same starting weights ...
-    np.random.seed(args.seed)  # ... and the same random batches (get_batch uses np.random)
+    torch.manual_seed(args.seed)  # the same seed gives the same starting weights
     train_data = open_tokens(args.train_data, args.vocab_size)
+    valid_data = open_tokens(args.valid_data, args.vocab_size)
+    np.random.seed(args.seed + 1)  # the validation batches: drawn once, then the SAME windows at every measurement
+    valid_batches = [
+        get_batch(valid_data, args.batch_size, args.context_length, args.device) for _ in range(args.eval_batches)
+    ]
     model = TransformerLM(
         args.vocab_size,
         args.context_length,
@@ -88,9 +108,16 @@ def train(args: argparse.Namespace) -> None:
     )
     print(f"model: {sum(p.numel() for p in model.parameters()):,} parameters on {args.device}")
 
-    with open(args.out_dir / "log.jsonl", "w") as log:
+    ckpt_path = args.out_dir / "checkpoint.pt"
+    start_iter = 0  # a fresh run starts at step 0
+    if args.resume:
+        start_iter = load_checkpoint(ckpt_path, model, optimizer)  # weights + AdamW back; returns the saved step
+        print(f"resumed from {ckpt_path} at step {start_iter}")
+    np.random.seed(args.seed + start_iter)  # training batches; a resumed run draws new windows, not the first ones
+
+    with open(args.out_dir / "log.jsonl", "a" if args.resume else "w") as log:  # a resumed run appends to the log
         start = time.time()
-        for it in range(args.max_iters):
+        for it in range(start_iter, args.max_iters):  # a resumed run continues the count
             # the cosine glide ends at the last step (handout tip), so the run finishes at min_lr
             lr = get_lr_cosine_schedule(it, args.max_lr, args.min_lr, args.warmup_iters, args.max_iters)
             for group in optimizer.param_groups:
@@ -103,22 +130,32 @@ def train(args: argparse.Namespace) -> None:
             grad_norm = gradient_clipping(model.parameters(), args.grad_clip)  # cap the push; length goes to the log
             optimizer.step()  # move every weight about lr downhill
 
-            step = it + 1  # steps done so far
+            step = it + 1  # steps done so far, counting the ones before a resume
             if step == 1 or step % args.log_every == 0:
                 row = {
                     "step": step,
-                    "time": time.time() - start,  # seconds since training began
+                    "time": time.time() - start,  # seconds since this process began
                     "lr": lr,
                     "train_loss": loss.item(),  # .item() waits for the GPU, so only on logged steps
                     "grad_norm": grad_norm.item(),
                 }
                 log.write(json.dumps(row) + "\n")
                 log.flush()  # on disk right away, so a crash keeps the log
-                tokens_per_s = step * args.batch_size * args.context_length / row["time"]
+                tokens_per_s = (step - start_iter) * args.batch_size * args.context_length / row["time"]
                 print(
                     f"step {step:5d} | lr {lr:.2e} | train loss {row['train_loss']:.3f} | "
                     f"grad length {row['grad_norm']:.3f} | {row['time']:.0f} s | {tokens_per_s:,.0f} tokens/s"
                 )
+
+            if step % args.eval_every == 0 or step == args.max_iters:
+                valid_loss = estimate_loss(model, valid_batches)  # already the average over the fixed batches
+                log.write(json.dumps({"step": step, "time": time.time() - start, "valid_loss": valid_loss}) + "\n")
+                log.flush()
+                print(f"step {step:5d} | valid loss {valid_loss:.3f}")
+
+            if step % args.ckpt_every == 0 or step == args.max_iters:
+                save_checkpoint(model, optimizer, step, ckpt_path)  # step = it + 1: the steps already done
+                print(f"step {step:5d} | checkpoint saved to {ckpt_path}")
 
 
 def main() -> None:
