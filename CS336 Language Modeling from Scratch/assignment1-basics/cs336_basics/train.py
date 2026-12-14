@@ -1,0 +1,129 @@
+"""Training script (handout section 5.3, problem `training_together`): train the Transformer LM on a token-ID file.
+
+Run from assignment1-basics/ inside WSL, for example:
+    uv run python -m cs336_basics.train --train_data ~/cs336/out/tinystories_train.bin --out_dir ~/cs336/runs/first
+
+Every setting has a command-line flag (see parse_args); the defaults are the handout's TinyStories model.
+Each logged step is appended to <out_dir>/log.jsonl as one JSON object, for plotting later.
+"""
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from cs336_basics.data import get_batch
+from cs336_basics.model import TransformerLM
+from cs336_basics.nn_utils import cross_entropy, gradient_clipping
+from cs336_basics.optimizer import AdamW, get_lr_cosine_schedule
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Read the settings from the command line (or from `argv`, for tests and notebooks)."""
+    p = argparse.ArgumentParser(description="Train the Transformer LM on uint16 token IDs.")
+    # data and output
+    p.add_argument("--train_data", type=Path, required=True, help="uint16 token-ID file, e.g. tinystories_train.bin")
+    p.add_argument("--out_dir", type=Path, required=True, help="folder for log.jsonl (and later checkpoints)")
+    # the model (handout section 7.2 defaults for TinyStories)
+    p.add_argument("--vocab_size", type=int, default=10_000)
+    p.add_argument("--context_length", type=int, default=256)
+    p.add_argument("--d_model", type=int, default=512)
+    p.add_argument("--num_layers", type=int, default=4)
+    p.add_argument("--num_heads", type=int, default=16)
+    p.add_argument("--d_ff", type=int, default=1344)
+    p.add_argument("--rope_theta", type=float, default=10_000.0)
+    # the optimizer and the schedule
+    p.add_argument("--batch_size", type=int, default=32)
+    p.add_argument("--max_iters", type=int, default=5000, help="training steps; the cosine glide ends here")
+    p.add_argument("--max_lr", type=float, default=3e-3)
+    p.add_argument("--min_lr", type=float, default=3e-4)
+    p.add_argument("--warmup_iters", type=int, default=200)
+    p.add_argument("--beta1", type=float, default=0.9)
+    p.add_argument("--beta2", type=float, default=0.95)
+    p.add_argument("--eps", type=float, default=1e-8)
+    p.add_argument("--weight_decay", type=float, default=0.1)
+    p.add_argument("--grad_clip", type=float, default=1.0, help="max total gradient length (L2 norm)")
+    # bookkeeping
+    p.add_argument("--log_every", type=int, default=10, help="print and log the train loss every N steps")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--device", default="cuda")
+    return p.parse_args(argv)
+
+
+def open_tokens(path: Path, vocab_size: int) -> np.ndarray:
+    """Open a uint16 token-ID file with np.memmap (nothing is loaded yet) and check that every ID fits the vocabulary."""
+    data = np.memmap(path, dtype=np.uint16, mode="r")
+    largest = int(data.max())  # reads the whole file once (~1 s for TinyStories); a wrong file or dtype shows up here
+    if largest >= vocab_size:
+        raise ValueError(f"{path} holds ID {largest}, but the vocabulary has only {vocab_size} IDs")
+    print(f"{path.name}: {len(data):,} tokens, largest ID {largest}")
+    return data
+
+
+def train(args: argparse.Namespace) -> None:
+    """Build everything from `args`, then repeat the training step `args.max_iters` times, logging as it goes."""
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    torch.manual_seed(args.seed)  # the same seed gives the same starting weights ...
+    np.random.seed(args.seed)  # ... and the same random batches (get_batch uses np.random)
+    train_data = open_tokens(args.train_data, args.vocab_size)
+    model = TransformerLM(
+        args.vocab_size,
+        args.context_length,
+        args.d_model,
+        args.num_layers,
+        args.num_heads,
+        args.d_ff,
+        args.rope_theta,
+        device=torch.device(args.device),
+    )
+    optimizer = AdamW(
+        model.parameters(),
+        lr=args.max_lr,  # replaced every step by the schedule
+        betas=(args.beta1, args.beta2),
+        eps=args.eps,
+        weight_decay=args.weight_decay,
+    )
+    print(f"model: {sum(p.numel() for p in model.parameters()):,} parameters on {args.device}")
+
+    with open(args.out_dir / "log.jsonl", "w") as log:
+        start = time.time()
+        for it in range(args.max_iters):
+            # STEP IN PROGRESS (§5.3 training step): replace each ________ with your code, then this comment goes.
+            lr = ________  # ① this step's learning rate.  uses: get_lr_cosine_schedule, it, args.max_lr, ...
+            for group in optimizer.param_groups:
+                group["lr"] = lr  # AdamW reads group["lr"] at the top of step()
+            x, y = ________  # ② a random batch.  uses: get_batch, train_data, args.batch_size, ...
+            logits = ________  # ③ the model's scores for every position.  uses: model, x
+            loss = ________  # ④ how surprised it was by the true next words.  uses: cross_entropy, logits, y
+            ________  # ⑤ clear the gradients left from the last step.  uses: optimizer
+            ________  # ⑥ fill every parameter's .grad.  uses: loss
+            grad_norm = ________  # ⑦ cap the push; returns its length.  uses: gradient_clipping, args.grad_clip
+            ________  # ⑧ move every weight.  uses: optimizer
+
+            step = it + 1  # steps done so far
+            if step == 1 or step % args.log_every == 0:
+                row = {
+                    "step": step,
+                    "time": time.time() - start,  # seconds since training began
+                    "lr": lr,
+                    "train_loss": loss.item(),  # .item() waits for the GPU, so only on logged steps
+                    "grad_norm": grad_norm.item(),
+                }
+                log.write(json.dumps(row) + "\n")
+                log.flush()  # on disk right away, so a crash keeps the log
+                tokens_per_s = step * args.batch_size * args.context_length / row["time"]
+                print(
+                    f"step {step:5d} | lr {lr:.2e} | train loss {row['train_loss']:.3f} | "
+                    f"grad length {row['grad_norm']:.3f} | {row['time']:.0f} s | {tokens_per_s:,.0f} tokens/s"
+                )
+
+
+def main() -> None:
+    train(parse_args())
+
+
+if __name__ == "__main__":
+    main()
