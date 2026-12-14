@@ -91,17 +91,17 @@ def train(args: argparse.Namespace) -> None:
     with open(args.out_dir / "log.jsonl", "w") as log:
         start = time.time()
         for it in range(args.max_iters):
-            # STEP IN PROGRESS (§5.3 training step): replace each ________ with your code, then this comment goes.
-            lr = ________  # ① this step's learning rate.  uses: get_lr_cosine_schedule, it, args.max_lr, ...
+            # the cosine glide ends at the last step (handout tip), so the run finishes at min_lr
+            lr = get_lr_cosine_schedule(it, args.max_lr, args.min_lr, args.warmup_iters, args.max_iters)
             for group in optimizer.param_groups:
                 group["lr"] = lr  # AdamW reads group["lr"] at the top of step()
-            x, y = ________  # ② a random batch.  uses: get_batch, train_data, args.batch_size, ...
-            logits = ________  # ③ the model's scores for every position.  uses: model, x
-            loss = ________  # ④ how surprised it was by the true next words.  uses: cross_entropy, logits, y
-            ________  # ⑤ clear the gradients left from the last step.  uses: optimizer
-            ________  # ⑥ fill every parameter's .grad.  uses: loss
-            grad_norm = ________  # ⑦ cap the push; returns its length.  uses: gradient_clipping, args.grad_clip
-            ________  # ⑧ move every weight.  uses: optimizer
+            x, y = get_batch(train_data, args.batch_size, args.context_length, args.device)  # (batch, context) each
+            logits = model(x)  # (batch, context, vocab_size): a score for every possible next word
+            loss = cross_entropy(logits, y)  # one number: how surprised the model was by the true next words
+            optimizer.zero_grad()  # backward() ADDS to .grad, so clear the last step's gradients first
+            loss.backward()  # fills every parameter's .grad
+            grad_norm = gradient_clipping(model.parameters(), args.grad_clip)  # cap the push; length goes to the log
+            optimizer.step()  # move every weight about lr downhill
 
             step = it + 1  # steps done so far
             if step == 1 or step % args.log_every == 0:
