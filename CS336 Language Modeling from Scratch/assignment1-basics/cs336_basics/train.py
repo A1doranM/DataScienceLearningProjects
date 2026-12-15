@@ -6,6 +6,7 @@ Run from assignment1-basics/ inside WSL, for example:
 Continue a stopped run with the same command plus --resume.
 
 Every setting has a command-line flag (see parse_args); the defaults are the handout's TinyStories model.
+The section 7.3 ablations are flags too: --norm post or --norm none, --no_rope, --ffn silu (with --d_ff 2048).
 Each logged step is appended to <out_dir>/log.jsonl as one JSON object, for plotting later; the latest
 checkpoint is <out_dir>/checkpoint.pt.
 """
@@ -40,6 +41,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--num_heads", type=int, default=16)
     p.add_argument("--d_ff", type=int, default=1344)
     p.add_argument("--rope_theta", type=float, default=10_000.0)
+    # the section 7.3 ablations; the defaults keep the model above
+    p.add_argument("--norm", choices=["pre", "post", "none"], default="pre", help="RMSNorm placement, or none at all")
+    p.add_argument("--no_rope", action="store_true", help="NoPE: no RoPE, so attention gets no position information")
+    p.add_argument("--ffn", choices=["swiglu", "silu"], default="swiglu", help="silu = W2 SiLU(W1 x); use --d_ff 2048")
     # the optimizer and the schedule
     p.add_argument("--batch_size", type=int, default=32)
     p.add_argument("--max_iters", type=int, default=5000, help="training steps; the cosine glide ends here")
@@ -96,8 +101,10 @@ def train(args: argparse.Namespace) -> None:
         args.num_layers,
         args.num_heads,
         args.d_ff,
-        args.rope_theta,
+        None if args.no_rope else args.rope_theta,  # NoPE: without a theta, attention builds no RoPE
         device=torch.device(args.device),
+        norm_type=args.norm,
+        ffn_type=args.ffn,
     )
     optimizer = AdamW(
         model.parameters(),

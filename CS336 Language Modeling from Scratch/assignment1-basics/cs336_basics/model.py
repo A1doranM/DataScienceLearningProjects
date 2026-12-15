@@ -5,6 +5,7 @@ can train them.
 """
 
 import math
+from typing import Literal
 
 import torch
 from einops import rearrange
@@ -119,6 +120,31 @@ class SwiGLU(nn.Module):
         w3_out = self.w3(x)  # shape (..., d_ff)
         hidden = gate * w3_out  # number by number: each fact's value, let through by its gate
         return self.w2(hidden)  # run the w2 module: shape (..., d_ff) -> (..., d_model)
+
+
+class FFNSiLU(nn.Module):
+    """The feed-forward network without a gate: W2 SiLU(W1 x) (handout section 7.3, equation 29).
+
+    Problem `swiglu_ablation`: SwiGLU without its gated branch W3. It has two weight matrices instead of three, so it
+    is meant for d_ff = 4 * d_model (2048 for d_model 512), which roughly matches SwiGLU's parameter count.
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        d_ff: int,
+        device: torch.device | None = None,
+        dtype: torch.dtype | None = None,
+    ):
+        super().__init__()
+        self.w1 = Linear(d_model, d_ff, device=device, dtype=dtype)  # d_model -> d_ff; goes through SiLU
+        self.w2 = Linear(d_ff, d_model, device=device, dtype=dtype)  # d_ff -> d_model: brings the vector back
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """x of shape (..., d_model) -> the same shape."""
+        w1_out = self.w1(x)  # shape (..., d_ff)
+        hidden = silu(w1_out)  # every number through SiLU on its own; nothing multiplies it by a gate
+        return self.w2(hidden)  # shape (..., d_ff) -> (..., d_model)
 
 
 class RotaryPositionalEmbedding(nn.Module):
@@ -245,6 +271,11 @@ class TransformerBlock(nn.Module):
 
     Handout section 3.5, problem `transformer_block` (the pre-norm block of Figure 2):
     y = x + MultiHeadSelfAttention(RMSNorm(x)), then z = y + SwiGLU(RMSNorm(y)).
+    The section 7.3 ablations change it; the defaults keep the block above:
+    - norm_type "post" (problem `pre_norm_ablation`, equations 27-28): y = RMSNorm(x + MultiHeadSelfAttention(x)),
+      then z = RMSNorm(y + FFN(y)). norm_type "none" (problem `layer_norm_ablation`): no RMSNorm at all.
+    - theta None (problem `no_pos_emb`, NoPE): no RoPE, so attention gets no position information.
+    - ffn_type "silu" (problem `swiglu_ablation`): FFNSiLU instead of SwiGLU.
     """
 
     def __init__(
@@ -253,20 +284,31 @@ class TransformerBlock(nn.Module):
         num_heads: int,
         d_ff: int,
         max_seq_len: int,
-        theta: float,
+        theta: float | None,
         device: torch.device | None = None,
         dtype: torch.dtype | None = None,
+        norm_type: Literal["pre", "post", "none"] = "pre",
+        ffn_type: Literal["swiglu", "silu"] = "swiglu",
     ):
         super().__init__()
-        self.ln1 = RMSNorm(d_model, device=device, dtype=dtype)  # levels the notes before talking
+        self.norm_type = norm_type  # forward reads it: "post" adds first, then levels the sum
+        norm_class = nn.Identity if norm_type == "none" else RMSNorm  # nn.Identity ignores its arguments, returns x
+        self.ln1 = norm_class(d_model, device=device, dtype=dtype)  # levels the notes before talking
         self.attn = MultiHeadSelfAttention(  # talk: every word gathers from itself and the words before it
             d_model, num_heads, theta=theta, max_seq_len=max_seq_len, device=device, dtype=dtype
         )
-        self.ln2 = RMSNorm(d_model, device=device, dtype=dtype)  # levels the notes before thinking
-        self.ffn = SwiGLU(d_model, d_ff, device=device, dtype=dtype)  # think: each word on its own
+        self.ln2 = norm_class(d_model, device=device, dtype=dtype)  # levels the notes before thinking
+        ffn_class = FFNSiLU if ffn_type == "silu" else SwiGLU  # which feed-forward network to build
+        self.ffn = ffn_class(d_model, d_ff, device=device, dtype=dtype)  # think: each word on its own
 
     def forward(self, x: torch.Tensor, token_positions: torch.Tensor | None = None) -> torch.Tensor:
         """x of shape (..., seq_len, d_model) -> the same shape."""
+        if self.norm_type == "post":  # equations 27-28: add first, then level the sum
+            attn_out = self.attn(x, token_positions)  # talk, straight from the notes as they are
+            y = self.ln1(x + attn_out)  # equation 27: level the notes plus what was heard
+            ffn_out = self.ffn(y)  # think: each word on its own
+            return self.ln2(y + ffn_out)  # equation 28: level again, so the block's output is levelled
+        # pre-norm (Figure 2); with norm_type "none", ln1 and ln2 are nn.Identity and level nothing
         normed1 = self.ln1(x)  # level the notes with the leveller built in __init__
         attn_out = self.attn(normed1, token_positions)  # talk: what the earlier words tell each word
         y = x + attn_out  # add what was heard to the ORIGINAL notes
@@ -280,6 +322,9 @@ class TransformerLM(nn.Module):
 
     Handout section 3.5, problem `transformer_lm` (Figure 1): token embeddings -> num_layers Transformer blocks
     -> final RMSNorm -> LM head (a Linear to vocab_size). The output is logits: raw scores, no softmax.
+    The section 7.3 ablation switches go to every block (see TransformerBlock): rope_theta None gives NoPE,
+    norm_type "post" or "none" (which also decides the final RMSNorm), ffn_type "silu".
+    The defaults build the model above.
     """
 
     def __init__(
@@ -290,18 +335,33 @@ class TransformerLM(nn.Module):
         num_layers: int,
         num_heads: int,
         d_ff: int,
-        rope_theta: float,
+        rope_theta: float | None,
         device: torch.device | None = None,
         dtype: torch.dtype | None = None,
+        norm_type: Literal["pre", "post", "none"] = "pre",
+        ffn_type: Literal["swiglu", "silu"] = "swiglu",
     ):
         super().__init__()
         self.token_embeddings = Embedding(vocab_size, d_model, device=device, dtype=dtype)  # ID -> d_model numbers
         blocks = [
-            TransformerBlock(d_model, num_heads, d_ff, context_length, rope_theta, device=device, dtype=dtype)
+            TransformerBlock(
+                d_model,
+                num_heads,
+                d_ff,
+                context_length,
+                rope_theta,
+                device=device,
+                dtype=dtype,
+                norm_type=norm_type,
+                ffn_type=ffn_type,
+            )
             for _ in range(num_layers)
         ]  # num_layers separate blocks, each with its own weights
         self.layers = nn.ModuleList(blocks)  # registered: parameters(), state_dict() and .to() see every block
-        self.ln_final = RMSNorm(d_model, device=device, dtype=dtype)  # one last levelling after the blocks
+        # The final RMSNorm is there for pre-norm (handout section 3.1): pre-norm blocks add onto notes that nothing
+        # levels. A post-norm block already ends with RMSNorm (equation 28), so post-norm gets no extra one here.
+        final_norm_class = RMSNorm if norm_type == "pre" else nn.Identity  # "none": no RMSNorm anywhere
+        self.ln_final = final_norm_class(d_model, device=device, dtype=dtype)  # one last levelling after the blocks
         self.lm_head = Linear(d_model, vocab_size, device=device, dtype=dtype)  # notes -> a score per word
 
     def forward(self, token_ids: torch.Tensor) -> torch.Tensor:
