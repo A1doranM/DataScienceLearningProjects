@@ -1,5 +1,19 @@
 # CS329 HW
 
+## Self-study setup: Windows and free NVIDIA models (added; not part of the original homework)
+
+1. **Python.** `uv venv .venv --python 3.12`, then `uv pip install --python .venv\Scripts\python.exe -r requirements.txt`
+   (jupyterlab is not needed when VS Code runs the notebook). Register the kernel and select it in VS Code:
+   `.venv\Scripts\python.exe -m ipykernel install --user --name cs329a-hw2 --display-name "cs329a-hw2 (Windows)" --env PYTHONUTF8 1`
+2. **Docker.** Start Docker Desktop, then build the image as in the section below. The notebook's setup cell checks it.
+3. **Key and models.** Copy `environment.env.example` to `environment.env`. It names the file that holds your
+   `NVDA_API_KEY` line; the notebook reads only that line. The course's Together AI models are paid or retired, so the
+   notebook uses free NVIDIA build models of similar size: `nemotron-3.5-bolt-e4b` (4B) to write and judge code,
+   `nemotron-3.5-super-vl-120b-a12b` to write tests. Thinking is switched off in `openai_inference/litellm_models.py`.
+4. **Fixes.** The sandbox now stops a container whose code runs past the time limit (before, an endless loop kept
+   running after the timeout). The dataset is read as UTF-8. "Interrupt Kernel" works during long batches of requests.
+
+
 ## Environment Setup (conda + docker)
 
 Download Docker from [here](https://www.docker.com/get-started/). This is necessary to run LLM-generated code, as it isolates the code in a container, making sure potentially harmful code does not directly impact your machine.

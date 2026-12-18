@@ -1,0 +1,5 @@
+# Self-study additions (not in the original homework)
+.venv/
+environment.env
+__pycache__/
+.ipynb_checkpoints/

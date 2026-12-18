@@ -1,5 +1,5 @@
 from __future__ import annotations
-import os, sys, time, tempfile, subprocess, shutil
+import os, sys, time, tempfile, subprocess, shutil, uuid
 from typing import Optional, NamedTuple
 
 class ExecResult(NamedTuple):
@@ -18,6 +18,9 @@ def run_python_in_docker(
 ) -> ExecResult:
     start = time.time()
     exc = None
+    # Self-study fix: name the container, so a timeout can stop it (see the TimeoutExpired handler).
+    name = f"hb_{uuid.uuid4().hex[:12]}"
+    env = {"PYTHONIOENCODING": "UTF-8", "PYTHONHASHSEED": "0"}
 
     # Resolve docker binary robustly
     docker_bin = shutil.which("docker")
@@ -31,7 +34,7 @@ def run_python_in_docker(
                 f.write(code)
 
             cmd = [
-                docker_bin, "run", "--rm",
+                docker_bin, "run", "--rm", "--name", name,
                 "--network", "none",
                 "--cpus", str(cpus),
                 "--memory", f"{mem_mb}m",
@@ -52,7 +55,7 @@ def run_python_in_docker(
                 capture_output=True,
                 text=True,
                 timeout=timeout_s,
-                env={"PYTHONIOENCODING": "UTF-8", "PYTHONHASHSEED": "0"},
+                env=env,
             )
 
             ok = (proc.returncode == 0)
@@ -71,6 +74,9 @@ def run_python_in_docker(
             )
 
     except subprocess.TimeoutExpired as e:
+        # Killing the docker client does not stop its container: code stuck in an endless loop would keep
+        # running, using a CPU core, until Docker restarts. Stop the container by name.
+        subprocess.run([docker_bin, "kill", name], capture_output=True, timeout=30, env=env)
         return ExecResult(False, e.stdout or "", e.stderr or "", "timeout", time.time() - start)
     except Exception as e:
         return ExecResult(False, "", str(e), f"exception:{type(e).__name__}", time.time() - start)

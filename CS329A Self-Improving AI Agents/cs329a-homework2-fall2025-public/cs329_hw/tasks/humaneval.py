@@ -16,7 +16,7 @@ class HumanEval:
                 "Please run the preprocessing script first."
             )
         
-        with open(self.file_path, "r") as f:
+        with open(self.file_path, "r", encoding="utf-8") as f:  # self-study fix: Windows defaults to cp1251
             self.dataset = json.load(f)  # dict keyed by task_id
 
         self.rng = random.Random(42)
