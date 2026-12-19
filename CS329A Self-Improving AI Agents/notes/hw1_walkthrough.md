@@ -102,5 +102,5 @@ Almost the same. The criticism hardly mattered. What helped was a **second sheet
 You already built the right-hand column in Build-LLM Part 9. Lectures 5–6 explain it ([guide](lectures_05-06_planning_and_rl.md)), and CS336 Assignment 5 does it on real maths problems.
 
 **The next homeworks:**
-- **HW2:** the same ideas on code. The checker becomes unit tests that run the program.
+- **HW2:** the same ideas on code. The checker becomes unit tests that run the program. See the [HW2 walkthrough](hw2_walkthrough.md).
 - **HW3:** a model that uses tools, such as search and weather, and keeps asking them until it can answer.

@@ -2,6 +2,12 @@ from __future__ import annotations
 import os, sys, time, tempfile, subprocess, shutil, uuid
 from typing import Optional, NamedTuple
 
+# Self-study fix: the time limit covers only the program, enforced inside the container by `timeout`.
+# The original limit also covered Docker's start-up, which after Docker Desktop idles can take more than 2 s,
+# so correct code could fail. Start-up gets its own allowance on top.
+DOCKER_STARTUP_ALLOWANCE_S = 30
+
+
 class ExecResult(NamedTuple):
     ok: bool
     stdout: str
@@ -47,6 +53,8 @@ def run_python_in_docker(
                 "-v", f"{host_tmp}:/work:ro",
                 "-w", "/work",
                 image,
+                # TERM after timeout_s; KILL 1 s later if the program ignores TERM. Exit code 124 = timed out.
+                "timeout", "-k", "1", str(timeout_s),
                 "python", "-I", "-B", "-S", "/work/main.py",
             ]
 
@@ -54,13 +62,15 @@ def run_python_in_docker(
                 cmd,
                 capture_output=True,
                 text=True,
-                timeout=timeout_s,
+                timeout=timeout_s + DOCKER_STARTUP_ALLOWANCE_S,
                 env=env,
             )
 
             ok = (proc.returncode == 0)
             if not ok:
-                if proc.returncode < 0:
+                if proc.returncode == 124:
+                    exc = "timeout"
+                elif proc.returncode < 0:
                     exc = f"signal:{-proc.returncode}"
                 else:
                     exc = f"returncode:{proc.returncode}"
@@ -74,8 +84,8 @@ def run_python_in_docker(
             )
 
     except subprocess.TimeoutExpired as e:
-        # Killing the docker client does not stop its container: code stuck in an endless loop would keep
-        # running, using a CPU core, until Docker restarts. Stop the container by name.
+        # Docker itself hung past the start-up allowance. Killing the docker client does not stop its
+        # container (code in an endless loop would keep a CPU core busy), so stop the container by name.
         subprocess.run([docker_bin, "kill", name], capture_output=True, timeout=30, env=env)
         return ExecResult(False, e.stdout or "", e.stderr or "", "timeout", time.time() - start)
     except Exception as e:

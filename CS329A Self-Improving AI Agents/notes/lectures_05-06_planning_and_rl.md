@@ -297,6 +297,7 @@ flowchart TD
 - One try, then several tries per problem: pass@1 and pass@k.
 - A model that judges code without running it: Lecture 3's LLM judge.
 - Tests written by the model itself. How good is a checker that the model made up?
+- What happened in our run: the [HW2 walkthrough](hw2_walkthrough.md).
 
 **Homework 3: an agent with tools** (web search, stock prices, a calculator, weather).
 

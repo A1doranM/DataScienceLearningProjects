@@ -17,6 +17,23 @@ API_KEY_ENV = {"together_ai/": "TOGETHER_API_KEY", "nvidia_nim/": "NVIDIA_NIM_AP
 # Models on NVIDIA build may think before answering, and those hidden reasoning tokens count toward
 # max_tokens. The course used non-thinking models (Llama-3.2-3B-Instruct, Qwen2.5-72B-Instruct), so switch it off.
 NO_THINKING = {"chat_template_kwargs": {"enable_thinking": False}}
+# The free tier sometimes stalls a request for minutes (one test-writing call took 430 s, the next ones 3 s).
+# HW2's answers are short, so give up on a request after 120 s and let the retry below send it again.
+REQUEST_TIMEOUT_S = 120
+# NVIDIA build's free tier limits requests per model. The original pacing (one request every 0.12 s, ~500 a
+# minute, 256 at once) hit that limit after ~650 requests; every request after it failed and was scored as a
+# wrong answer. So every attempt, retries included, waits for its turn: at most this many per minute per model.
+MAX_REQUESTS_PER_MINUTE = 40
+_rate_lock = threading.Lock()
+_next_slot = {}  # model -> earliest start time (time.monotonic()) of its next request
+
+
+def _wait_for_turn(model: str) -> None:
+    with _rate_lock:
+        now = time.monotonic()
+        slot = max(now, _next_slot.get(model, 0.0))
+        _next_slot[model] = slot + 60.0 / MAX_REQUESTS_PER_MINUTE
+    time.sleep(max(0.0, slot - now))
 
 
 class LiteLLMModel:
@@ -56,7 +73,9 @@ class LiteLLMModel:
         self.lock = threading.Lock()
         self.max_workers = max_workers
 
-    @retry(wait=wait_random_exponential(min=1, max=10), stop=stop_after_attempt(3))
+    # Self-study change: 6 attempts, up to 60 s apart (was 3, up to 10 s), so a "too many requests" answer can wait
+    # out the limit instead of failing.
+    @retry(wait=wait_random_exponential(min=1, max=60), stop=stop_after_attempt(6))
     def _make_completion_request(self, messages: List[Dict[str, str]]) -> str:
         """
         Makes a completion request with retry logic.
@@ -67,11 +86,14 @@ class LiteLLMModel:
         Returns:
             str: The response from the model.
         """
+        if self.model.startswith("nvidia_nim/"):
+            _wait_for_turn(self.model)
         response = completion(
             model=self.model,
             messages=messages,
             temperature=self.temperature,
             max_tokens=self.max_tokens,
+            timeout=REQUEST_TIMEOUT_S,
             **({"extra_body": NO_THINKING} if self.model.startswith("nvidia_nim/") else {}),
         )
         return response["choices"][0]["message"]["content"]

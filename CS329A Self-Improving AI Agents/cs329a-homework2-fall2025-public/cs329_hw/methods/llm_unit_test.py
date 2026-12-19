@@ -53,7 +53,13 @@ class LLMUnitTestGenerator:
         """
 
         ### TODO: YOUR CODE STARTS HERE
-        pass
+        prompt = self._build_prompt(problem_prompt, function_name, n_unit_tests)
+        raw_output = self.sampler(prompt)[0][0]  # one prompt, one sample -> [[text]]
+        records = self._parse_test_list(raw_output)
+        cases = [self._to_testcase(rec, i) for i, rec in enumerate(records)]
+        if self.cfg.deduplicate_unit_tests:
+            cases = self._deduplicate_test_cases(cases)
+        return cases[:n_unit_tests]
         ### TODO: YOUR CODE ENDS HERE
 
 
@@ -90,7 +96,24 @@ class LLMUnitTestGenerator:
         """
 
         ### TODO: YOUR CODE STARTS HERE 
-        pass
+        return (
+            "You are an expert Python unit test designer. From a function's specification alone, you infer "
+            "test cases by careful reasoning. You never run code: work out each expected output by hand, and "
+            "only write a test whose expected value you are sure of.\n\n"
+            f"Target function: `{function_name}`\n\n"
+            f"Specification:\n```python\n{problem_prompt}\n```\n\n"
+            f"Write exactly {num_unit_tests} test cases. Cover the basic behaviour first (the examples in the "
+            "docstring are good starting points), then edge cases such as empty inputs, single elements, "
+            "boundaries, negative numbers or ties, where the specification defines them.\n\n"
+            "Return ONLY a JSON array, with no markdown fences, no comments and no text before or after it. "
+            "Each element is an object with exactly these fields:\n"
+            '- "name": a short snake_case description of the test (string), e.g. "test_empty_list"\n'
+            '- "args": the positional arguments, in the order of the function signature (JSON array)\n'
+            '- "kwargs": keyword arguments for optional parameters (JSON object, usually {})\n'
+            '- "expected": the exact value the function must return (a JSON value of the return type)\n\n'
+            "Example of the format:\n"
+            '[{"name": "test_basic", "args": [[1, 2, 3]], "kwargs": {}, "expected": 6}]'
+        )
         ### TODO: YOUR CODE ENDS HERE
 
     def _parse_test_list(self, raw_output: str) -> List[Dict[str, Any]]:
