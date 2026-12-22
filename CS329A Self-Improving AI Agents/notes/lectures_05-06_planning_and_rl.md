@@ -1,6 +1,6 @@
 # CS329A lectures 5–6: longer tasks, and a better student
 
-**Part 2 of 2.** It continues [Part 1: lectures 1–4](lectures_01-04_agent_architectures.md), with the same student and the same problem.
+**Part 2.** It continues [Part 1: lectures 1–4](lectures_01-04_agent_architectures.md), with the same student and the same problem. Next: [Part 3: sessions 8, 17 and 20](lectures_08_17_20_search_evaluation_future.md).
 
 ```mermaid
 flowchart LR

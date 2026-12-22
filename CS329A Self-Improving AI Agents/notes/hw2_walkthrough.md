@@ -104,4 +104,4 @@ For a problem where 1 of 3 tries passes, the average reward is 0.33 and the spre
 
 **To finish this homework:** rerun notebook cells 31 (six and nine tries) and 38 (the judge) when the model answers again.
 
-**HW3:** an agent with tools (web search, stock prices, a calculator, weather) that keeps asking them until it can answer. The second half of Part 7, on deep-research agents, goes with it.
+**HW3:** an agent with tools (web search, stock prices, a calculator, weather) that keeps asking them until it can answer. The second half of video Part 7, on deep-research agents, goes with it: see [Part 3 of the guide](lectures_08_17_20_search_evaluation_future.md).

@@ -1,6 +1,6 @@
 # CS329A lectures 1–4: many tries, good feedback
 
-**Part 1 of 2.** Part 2 continues with the same example: [lectures 5–6](lectures_05-06_planning_and_rl.md).
+**Part 1.** The next parts continue with the same example: [Part 2, lectures 5–6](lectures_05-06_planning_and_rl.md), and [Part 3, sessions 8, 17 and 20](lectures_08_17_20_search_evaluation_future.md).
 
 **The picture for all six lectures:** the model is a student sitting an exam. The student makes tries, something gives feedback on them, and the feedback is used in one of two ways:
 - **now**, to hand in a better answer (the *inner loop*);
